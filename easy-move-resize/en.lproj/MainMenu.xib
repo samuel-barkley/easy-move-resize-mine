@@ -708,6 +708,44 @@
                         <action selector="toggleResizeOnly:" target="494" id="GYr-Jb-BKv"/>
                     </connections>
                 </menuItem>
+                <menuItem isSeparatorItem="YES" id="nTv-Sp-0a1"/>
+                <menuItem title="Native Drag (macOS Tiling)" id="nTv-Dr-0a2">
+                    <modifierMask key="keyEquivalentModifierMask"/>
+                    <connections>
+                        <action selector="toggleNativeDrag:" target="494" id="nTv-Ac-0a3"/>
+                    </connections>
+                </menuItem>
+                <menuItem title="Snap Key" id="nTv-Sk-0a4">
+                    <modifierMask key="keyEquivalentModifierMask"/>
+                    <menu key="submenu" title="Snap Key" autoenablesItems="NO" id="nTv-Sm-0a5">
+                        <items>
+                            <menuItem title="Alt" id="nTv-Ka-0a6">
+                                <modifierMask key="keyEquivalentModifierMask"/>
+                                <connections>
+                                    <action selector="selectSnapKey:" target="494" id="nTv-Ka-0a7"/>
+                                </connections>
+                            </menuItem>
+                            <menuItem title="Shift" id="nTv-Ks-0a8">
+                                <modifierMask key="keyEquivalentModifierMask"/>
+                                <connections>
+                                    <action selector="selectSnapKey:" target="494" id="nTv-Ks-0a9"/>
+                                </connections>
+                            </menuItem>
+                            <menuItem title="Ctrl" id="nTv-Kc-0b1">
+                                <modifierMask key="keyEquivalentModifierMask"/>
+                                <connections>
+                                    <action selector="selectSnapKey:" target="494" id="nTv-Kc-0b2"/>
+                                </connections>
+                            </menuItem>
+                            <menuItem title="Fn" id="nTv-Kf-0b3">
+                                <modifierMask key="keyEquivalentModifierMask"/>
+                                <connections>
+                                    <action selector="selectSnapKey:" target="494" id="nTv-Kf-0b4"/>
+                                </connections>
+                            </menuItem>
+                        </items>
+                    </menu>
+                </menuItem>
                 <menuItem isSeparatorItem="YES" id="XPE-bb-yrs"/>
                 <menuItem title="Disable for" enabled="NO" id="ZKn-HI-Yq4">
                     <modifierMask key="keyEquivalentModifierMask"/>
@@ -747,8 +785,10 @@
                 <outlet property="fnMenu" destination="3Up-j9-Hdf" id="ans-jZ-8mN"/>
                 <outlet property="lastAppMenu" destination="ZKn-HI-Yq4" id="aO7-eG-bLr"/>
                 <outlet property="middleClickResizeMenu" destination="S2R-bI-Azo" id="c8V-7R-1QY"/>
+                <outlet property="nativeDragMenu" destination="nTv-Dr-0a2" id="nTv-Ou-0b5"/>
                 <outlet property="resizeOnlyMenu" destination="ErU-VJ-PWr" id="eXx-DE-rHT"/>
                 <outlet property="shiftMenu" destination="SZL-bI-dng" id="YZk-pM-c3k"/>
+                <outlet property="snapKeyMenu" destination="nTv-Sk-0a4" id="nTv-Ou-0b6"/>
                 <outlet property="statusMenu" destination="obP-gH-pam" id="YfI-Jt-Lpf"/>
             </connections>
         </customObject>

@@ -1,6 +1,8 @@
 #import "EMRAppDelegate.h"
+#import "EMRDragLogic.h"
 #import "EMRMoveResize.h"
 #import "EMRPreferences.h"
+#import <os/log.h>
 
 /* Return the minimum refresh interval (1/refresh rate) across all screens. If the user
  * is on a version of MacOS < 12.0 then 60hz refresh rate is assumed. */
@@ -32,9 +34,202 @@ float getMinRefreshInterval(void) {
     return self;
 }
 
+static bool pointIsOnDisplay(CGPoint point) {
+    uint32_t displayCount = 0;
+    return CGGetDisplaysWithPoint(point, 0, NULL, &displayCount) == kCGErrorSuccess && displayCount > 0;
+}
+
+// Move from `from` towards `to` without leaving the displays: at a screen edge, keep the movement along the edge.
+static CGPoint moveWithinDisplays(CGPoint from, CGPoint to) {
+    if (pointIsOnDisplay(to)) return to;
+    CGPoint xOnly = CGPointMake(to.x, from.y);
+    if (pointIsOnDisplay(xOnly)) return xOnly;
+    CGPoint yOnly = CGPointMake(from.x, to.y);
+    if (pointIsOnDisplay(yOnly)) return yOnly;
+    return from;
+}
+
+static NSString* copyStringAttribute(AXUIElementRef element, NSString *attribute) {
+    CFTypeRef value = NULL;
+    if (AXUIElementCopyAttributeValue(element, (__bridge CFStringRef)attribute, &value) != kAXErrorSuccess || value == NULL) {
+        return nil;
+    }
+    if (CFGetTypeID(value) != CFStringGetTypeID()) {
+        CFRelease(value);
+        return nil;
+    }
+    return CFBridgingRelease(value);
+}
+
+static bool elementBelongsToWindow(AXUIElementRef element, AXUIElementRef window) {
+    if (CFEqual(element, window)) return true;
+    CFTypeRef elementWindow = NULL;
+    bool belongs = AXUIElementCopyAttributeValue(element, (__bridge CFStringRef)NSAccessibilityWindowAttribute, &elementWindow) == kAXErrorSuccess
+        && elementWindow != NULL
+        && CFEqual(elementWindow, window);
+    if (elementWindow != NULL) CFRelease(elementWindow);
+    return belongs;
+}
+
+// The first action of `element` that a press could trigger (e.g. AXPress), or nil if pressing it does nothing.
+static NSString* copyInteractiveAction(AXUIElementRef element) {
+    CFArrayRef actions = NULL;
+    if (AXUIElementCopyActionNames(element, &actions) != kAXErrorSuccess || actions == NULL) {
+        return nil;
+    }
+    NSString *interactive = nil;
+    for (CFIndex i = 0; i < CFArrayGetCount(actions); i++) {
+        CFStringRef action = CFArrayGetValueAtIndex(actions, i);
+        if (EMRActionIsInteractive(action)) {
+            interactive = [(__bridge NSString *)action copy];
+            break;
+        }
+    }
+    CFRelease(actions);
+    return interactive;
+}
+
+// Find a point in the window's title bar where a plain press starts a window drag. Modern windows often extend
+// their content (sidebars, scroll areas) under a transparent title bar, so Accessibility rarely reports the title
+// bar itself there; instead, accept any element of this window that isn't something a press would act on (a
+// control, tab, text field, list row, proxy icon, splitter, web content...). `isTitleText` reports whether the
+// point is on the title text, where ⌘-click has a meaning of its own (e.g. Finder's path menu).
+static bool findTitleBarGrabPoint(AXUIElementRef window, CGPoint clickPoint, CGPoint *grabPoint, bool *isTitleText) {
+    CFTypeRef positionValue = NULL;
+    CFTypeRef sizeValue = NULL;
+    CGPoint position;
+    CGSize size;
+    bool haveFrame = AXUIElementCopyAttributeValue(window, (__bridge CFStringRef)NSAccessibilityPositionAttribute, &positionValue) == kAXErrorSuccess
+        && AXValueGetValue(positionValue, kAXValueCGPointType, &position)
+        && AXUIElementCopyAttributeValue(window, (__bridge CFStringRef)NSAccessibilitySizeAttribute, &sizeValue) == kAXErrorSuccess
+        && AXValueGetValue(sizeValue, kAXValueCGSizeType, &size);
+    if (positionValue != NULL) CFRelease(positionValue);
+    if (sizeValue != NULL) CFRelease(sizeValue);
+    if (!haveFrame) {
+        os_log(OS_LOG_DEFAULT, "EMR native drag: could not read window frame, falling back to Accessibility move");
+        return false;
+    }
+
+    CGFloat candidateXs[EMR_TITLE_BAR_MAX_CANDIDATES];
+    int candidateCount = EMRTitleBarCandidateXs(CGRectMake(position.x, position.y, size.width, size.height),
+                                                clickPoint.x, EMR_TITLE_BAR_SIDE_INSET, candidateXs);
+    CGFloat y = position.y + EMR_TITLE_BAR_PROBE_Y;
+
+    AXUIElementRef systemWide = AXUIElementCreateSystemWide();
+    bool found = false;
+    for (int i = 0; i < candidateCount && !found; i++) {
+        CGPoint candidate = CGPointMake(candidateXs[i], y);
+        if (!pointIsOnDisplay(candidate)) {
+            os_log(OS_LOG_DEFAULT, "EMR native drag: probe (%.0f, %.0f) is off screen", candidate.x, candidate.y);
+            continue;
+        }
+
+        AXUIElementRef hit = NULL;
+        AXError error = AXUIElementCopyElementAtPosition(systemWide, (float) candidate.x, (float) candidate.y, &hit);
+        if (error != kAXErrorSuccess || hit == NULL) {
+            os_log(OS_LOG_DEFAULT, "EMR native drag: probe (%.0f, %.0f) hit test failed (AXError %d)", candidate.x, candidate.y, (int) error);
+            continue;
+        }
+        NSString *role = copyStringAttribute(hit, NSAccessibilityRoleAttribute);
+        NSString *subrole = copyStringAttribute(hit, NSAccessibilitySubroleAttribute);
+        bool sameWindow = elementBelongsToWindow(hit, window);
+        bool blockingRole = role != nil && EMRRoleBlocksTitleBarDrag((__bridge CFStringRef)role);
+        NSString *action = copyInteractiveAction(hit);
+        if (sameWindow && !blockingRole && action == nil) {
+            *grabPoint = candidate;
+            *isTitleText = [role isEqualToString:NSAccessibilityStaticTextRole];
+            found = true;
+            os_log(OS_LOG_DEFAULT, "EMR native drag: probe (%.0f, %.0f) accepted: %{public}@ / %{public}@",
+                   candidate.x, candidate.y, role, subrole);
+        } else {
+            os_log(OS_LOG_DEFAULT, "EMR native drag: probe (%.0f, %.0f) rejected: %{public}@ / %{public}@, sameWindow=%d, blockingRole=%d, action=%{public}@",
+                   candidate.x, candidate.y, role, subrole, sameWindow, blockingRole, action);
+        }
+        CFRelease(hit);
+    }
+    CFRelease(systemWide);
+
+    if (!found) {
+        os_log(OS_LOG_DEFAULT, "EMR native drag: no draggable title bar point found, falling back to Accessibility move");
+    }
+    return found;
+}
+
+// We reported the snap key to the system as ⌥; report ⌥ released again so it doesn't stay stuck after the drop.
+static void releaseRemappedSnapKey(EMRMoveResize *moveResize, CGEventFlags currentFlags) {
+    if (![moveResize snapRemapDown]) return;
+    [moveResize setSnapRemapDown:NO];
+    if (currentFlags & kCGEventFlagMaskAlternate) return; // the real ⌥ is held as well
+
+    // Posted after the current (release) event has gone through, and marked so our own tap ignores it
+    dispatch_async(dispatch_get_main_queue(), ^{
+        CGEventRef optionUp = CGEventCreateKeyboardEvent(NULL, (CGKeyCode) EMR_KEYCODE_OPTION, false);
+        if (optionUp == NULL) return;
+        CGEventSetType(optionUp, kCGEventFlagsChanged);
+        CGEventSetFlags(optionUp, currentFlags);
+        CGEventSetIntegerValueField(optionUp, kCGEventSourceUserData, EMR_SYNTHETIC_EVENT_MARKER);
+        CGEventPost(kCGHIDEventTap, optionUp);
+        CFRelease(optionUp);
+    });
+}
+
+static void endSession(EMRMoveResize *moveResize, CGEventFlags currentFlags) {
+    releaseRemappedSnapKey(moveResize, currentFlags);
+    [moveResize setTracking:0];
+    [moveResize setDragMode:EMRDragModeNone];
+    [moveResize setWindow:nil];
+}
+
+// Advance the tracked pointer by the event's movement, without letting it leave the displays, and return how far
+// it actually moved. At a screen edge the mouse keeps reporting movement although the pointer can't follow;
+// applying that raw movement would keep pushing the window off screen.
+static CGPoint advanceVirtualCursor(EMRMoveResize *moveResize, CGEventRef event) {
+    CGPoint cursor = [moveResize virtualCursor];
+    CGPoint wanted = CGPointMake(cursor.x + CGEventGetDoubleValueField(event, kCGMouseEventDeltaX),
+                                 cursor.y + CGEventGetDoubleValueField(event, kCGMouseEventDeltaY));
+    CGPoint moved = moveWithinDisplays(cursor, wanted);
+    [moveResize setVirtualCursor:moved];
+    return CGPointMake(moved.x - cursor.x, moved.y - cursor.y);
+}
+
+// Point the native-drag event at the title bar grab point that corresponds to where the pointer is now.
+static void rewriteNativeDragEvent(EMRMoveResize *moveResize, CGEventRef event, CGEventFlags flags, CGEventFlags trigger, CGEventFlags snapMask) {
+    CGPoint cursor = [moveResize virtualCursor];
+    CGPoint offset = [moveResize grabOffset];
+    CGPoint location = CGPointMake(cursor.x + offset.x, cursor.y + offset.y);
+    if (!pointIsOnDisplay(location)) {
+        // e.g. a grab point above the pointer while the pointer is at the top of the screen: pin it to that display
+        CGDirectDisplayID display;
+        uint32_t displayCount = 0;
+        if (CGGetDisplaysWithPoint(cursor, 1, &display, &displayCount) == kCGErrorSuccess && displayCount > 0) {
+            CGRect bounds = CGDisplayBounds(display);
+            location.x = MAX(CGRectGetMinX(bounds), MIN(location.x, CGRectGetMaxX(bounds) - 1));
+            location.y = MAX(CGRectGetMinY(bounds), MIN(location.y, CGRectGetMaxY(bounds) - 1));
+        }
+    }
+    CGEventSetLocation(event, location);
+    CGEventSetFlags(event, EMRNativeDragFlags(flags, trigger, snapMask));
+}
+
 CGEventRef myCGEventCallback(CGEventTapProxy __unused proxy, CGEventType type, CGEventRef event, void *refcon) {
 
     EMRAppDelegate *ourDelegate = (__bridge EMRAppDelegate*)refcon;
+    EMRMoveResize* moveResize = [EMRMoveResize instance];
+
+    if ((type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput)) {
+        // need to re-enable our eventTap (We got disabled.  Usually happens on a slow resizing app)
+        CGEventTapEnable([moveResize eventTap], true);
+        return event;
+    }
+
+    if (![ourDelegate sessionActive]) {
+        return event;
+    }
+
+    if (CGEventGetIntegerValueField(event, kCGEventSourceUserData) == EMR_SYNTHETIC_EVENT_MARKER) {
+        return event;
+    }
+
     int keyModifierFlags = [ourDelegate modifierFlags];
     bool shouldMiddleClickResize = [ourDelegate shouldMiddleClickResize];
     bool resizeOnly = [ourDelegate resizeOnly];
@@ -43,44 +238,61 @@ CGEventRef myCGEventCallback(CGEventTapProxy __unused proxy, CGEventType type, C
     CGEventType resizeModifierUp = kCGEventRightMouseUp;
     bool handled = NO;
 
-    if (![ourDelegate sessionActive]) {
-        return event;
-    }
-
-    if (keyModifierFlags == 0) {
-        // No modifier keys set. Disable behaviour.
-        return event;
-    }
-    
     if (shouldMiddleClickResize){
         resizeModifierDown = kCGEventOtherMouseDown;
         resizeModifierDragged = kCGEventOtherMouseDragged;
         resizeModifierUp = kCGEventOtherMouseUp;
     }
-    
-    EMRMoveResize* moveResize = [EMRMoveResize instance];
 
-    if ((type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput)) {
-        // need to re-enable our eventTap (We got disabled.  Usually happens on a slow resizing app)
-        CGEventTapEnable([moveResize eventTap], true);
-        return event;
-    }
-    
     CGEventFlags flags = CGEventGetFlags(event);
-    if ((flags & (keyModifierFlags)) != (keyModifierFlags)) {
-        // didn't find our expected modifiers; this event isn't for us
+    // The snap key stands in for macOS's ⌥ tiling key during native drags; it can't also be part of the trigger combo
+    CGEventFlags snapMask = [ourDelegate nativeDrag] ? ([ourDelegate snapKeyFlags] & ~keyModifierFlags) : 0;
+    enum EMRDragMode dragMode = [moveResize dragMode];
+
+    if (type == kCGEventFlagsChanged) {
+        if (dragMode == EMRDragModeNativeMove && snapMask != 0) {
+            if (snapMask != kCGEventFlagMaskAlternate
+                    && EMRKeycodeIsModifier(CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode), snapMask)) {
+                // Report the snap key going down/up as ⌥ going down/up
+                CGEventSetIntegerValueField(event, kCGKeyboardEventKeycode, EMR_KEYCODE_OPTION);
+                [moveResize setSnapRemapDown:(flags & snapMask) != 0];
+                os_log(OS_LOG_DEFAULT, "EMR native drag: snap key %{public}s, reported as option", [moveResize snapRemapDown] ? "down" : "up");
+            }
+            CGEventSetFlags(event, EMRRemapSnapKey(flags, snapMask));
+        }
         return event;
     }
 
-    int ignoredKeysMask = (kCGEventFlagMaskShift | kCGEventFlagMaskCommand | kCGEventFlagMaskAlphaShift | kCGEventFlagMaskAlternate | kCGEventFlagMaskControl | kCGEventFlagMaskSecondaryFn) ^ keyModifierFlags;
-    
-    if (flags & ignoredKeysMask) {
-        // also ignore this event if we've got extra modifiers (i.e. holding down Cmd+Ctrl+Alt should not invoke our action)
-        return event;
+    bool sessionOpen = [moveResize tracking] > 0;
+    if (sessionOpen && (type == kCGEventLeftMouseDown || type == kCGEventRightMouseDown || type == kCGEventOtherMouseDown)) {
+        CGEventType sessionDown = dragMode == EMRDragModeResize ? resizeModifierDown : kCGEventLeftMouseDown;
+        if (type != sessionDown) {
+            // another button pressed in the middle of our drag; not for us
+            return event;
+        }
+        // A new press of the session's button means we missed its release (e.g. while the tap was disabled)
+        endSession(moveResize, flags);
+        sessionOpen = false;
+        dragMode = EMRDragModeNone;
     }
 
-    if ((type == kCGEventLeftMouseDown && !resizeOnly)
-            || type == resizeModifierDown) {
+    // Modifiers are only checked when a session starts. Once started, the session follows the drag through to the
+    // release, whatever modifiers are pressed or released meanwhile (e.g. ⌥ for macOS tiling).
+    if (!sessionOpen) {
+        if (keyModifierFlags == 0) {
+            // No modifier keys set. Disable behaviour.
+            return event;
+        }
+        // Require our modifiers and no extra ones (i.e. holding down Cmd+Ctrl+Alt should not invoke our action), except
+        // the snap key on a move press, as it may already be held when a native drag starts.
+        CGEventFlags allowedExtra = type == kCGEventLeftMouseDown ? snapMask : 0;
+        if (!EMRModifiersMatch(flags, keyModifierFlags, allowedExtra)) {
+            return event;
+        }
+    }
+
+    if (!sessionOpen && ((type == kCGEventLeftMouseDown && !resizeOnly)
+            || type == resizeModifierDown)) {
         CGPoint mouseLocation = CGEventGetLocation(event);
         [moveResize setTracking:CACurrentMediaTime()];
 
@@ -138,15 +350,57 @@ CGEventRef myCGEventCallback(CGEventTapProxy __unused proxy, CGEventType type, C
 
         [moveResize setWndPosition:cTopLeft];
         [moveResize setWindow:_clickedWindow];
+
+        CGPoint grabPoint;
+        bool grabOnTitleText = false;
+        [moveResize setVirtualCursor:mouseLocation];
+        if (type == resizeModifierDown) {
+            [moveResize setDragMode:EMRDragModeResize];
+        } else if ([ourDelegate nativeDrag] && _clickedWindow != NULL
+                   && findTitleBarGrabPoint(_clickedWindow, mouseLocation, &grabPoint, &grabOnTitleText)) {
+            // Turn the press into a press on the window's title bar and let it through: the window server then
+            // performs a real window drag, which is what macOS tiling (and other window managers) react to.
+            [moveResize setDragMode:EMRDragModeNativeMove];
+            [moveResize setGrabOffset:CGPointMake(grabPoint.x - mouseLocation.x, grabPoint.y - mouseLocation.y)];
+            CGEventSetLocation(event, grabPoint);
+            // Keep ⌘ on the press unless bringing the window to front: a ⌘-title-bar drag moves a window without
+            // activating it. Not on the title text though, where ⌘-click opens e.g. Finder's path menu.
+            CGEventFlags keptTrigger = ([ourDelegate shouldBringWindowToFront] || grabOnTitleText)
+                ? 0 : (keyModifierFlags & kCGEventFlagMaskCommand);
+            CGEventSetFlags(event, EMRNativeDragFlags(flags, keyModifierFlags & ~keptTrigger, snapMask));
+            os_log(OS_LOG_DEFAULT, "EMR native drag: started, title bar grab point (%.0f, %.0f), offset (%.0f, %.0f)",
+                   grabPoint.x, grabPoint.y, grabPoint.x - mouseLocation.x, grabPoint.y - mouseLocation.y);
+        } else {
+            [moveResize setDragMode:EMRDragModeAXMove];
+        }
+
         if (_clickedWindow != nil) CFRelease(_clickedWindow);
+        if ([moveResize dragMode] == EMRDragModeNativeMove) {
+            return event;
+        }
         handled = YES;
     }
 
     if (type == kCGEventLeftMouseDragged
-            && [moveResize tracking] > 0) {
+            && [moveResize dragMode] == EMRDragModeNativeMove) {
+        advanceVirtualCursor(moveResize, event);
+        rewriteNativeDragEvent(moveResize, event, flags, keyModifierFlags, snapMask);
+        return event;
+    }
+
+    if (type == kCGEventLeftMouseUp
+            && [moveResize dragMode] == EMRDragModeNativeMove) {
+        rewriteNativeDragEvent(moveResize, event, flags, keyModifierFlags, snapMask);
+        endSession(moveResize, flags);
+        return event;
+    }
+
+    if (type == kCGEventLeftMouseDragged
+            && [moveResize dragMode] == EMRDragModeAXMove) {
         AXUIElementRef _clickedWindow = [moveResize window];
-        double deltaX = CGEventGetDoubleValueField(event, kCGMouseEventDeltaX);
-        double deltaY = CGEventGetDoubleValueField(event, kCGMouseEventDeltaY);
+        CGPoint delta = advanceVirtualCursor(moveResize, event);
+        double deltaX = delta.x;
+        double deltaY = delta.y;
 
         NSPoint cTopLeft = [moveResize wndPosition];
         NSPoint thePoint;
@@ -211,11 +465,12 @@ CGEventRef myCGEventCallback(CGEventTapProxy __unused proxy, CGEventType type, C
     }
 
     if (type == resizeModifierDragged
-            && [moveResize tracking] > 0) {
+            && [moveResize dragMode] == EMRDragModeResize) {
         AXUIElementRef _clickedWindow = [moveResize window];
         struct ResizeSection resizeSection = [moveResize resizeSection];
-        int deltaX = (int) CGEventGetDoubleValueField(event, kCGMouseEventDeltaX);
-        int deltaY = (int) CGEventGetDoubleValueField(event, kCGMouseEventDeltaY);
+        CGPoint delta = advanceVirtualCursor(moveResize, event);
+        int deltaX = (int) delta.x;
+        int deltaY = (int) delta.y;
 
         NSPoint cTopLeft = [moveResize wndPosition];
         NSSize wndSize = [moveResize wndSize];
@@ -270,9 +525,9 @@ CGEventRef myCGEventCallback(CGEventTapProxy __unused proxy, CGEventType type, C
         handled = YES;
     }
 
-    if ((type == kCGEventLeftMouseUp || type == resizeModifierUp)
-        && [moveResize tracking] > 0) {
-        [moveResize setTracking:0];
+    if ((type == kCGEventLeftMouseUp && [moveResize dragMode] == EMRDragModeAXMove)
+        || (type == resizeModifierUp && [moveResize dragMode] == EMRDragModeResize)) {
+        endSession(moveResize, flags);
         handled = YES;
     }
     
@@ -320,6 +575,7 @@ CGEventRef myCGEventCallback(CGEventTapProxy __unused proxy, CGEventType type, C
                     | CGEventMaskBit( kCGEventLeftMouseUp )
                     | CGEventMaskBit( kCGEventRightMouseUp )
                     | CGEventMaskBit( kCGEventOtherMouseUp )
+                    | CGEventMaskBit( kCGEventFlagsChanged )
     ;
 
     CFMachPortRef eventTap = CGEventTapCreate(kCGHIDEventTap,
@@ -409,6 +665,8 @@ CGEventRef myCGEventCallback(CGEventTapProxy __unused proxy, CGEventType type, C
     if(resizeOnly){
         [_resizeOnlyMenu setState:1];
     }
+    [_nativeDragMenu setState:[preferences nativeDrag]];
+    [self updateSnapKeyMenu];
     
     NSSet* flags = [preferences getFlagStringSet];
     if ([flags containsObject:ALT_KEY]) {
@@ -434,6 +692,33 @@ CGEventRef myCGEventCallback(CGEventTapProxy __unused proxy, CGEventType type, C
     [menu setState:newState];
     [preferences setModifierKey:[menu title] enabled:newState];
     keyModifierFlags = [preferences modifierFlags];
+    [self updateSnapKeyMenu];
+}
+
+// Tick the configured snap key; keys that are part of the trigger combo can't be the snap key.
+- (void)updateSnapKeyMenu {
+    NSString *snapKey = [preferences snapKey];
+    NSSet *triggerKeys = [preferences getFlagStringSet];
+    BOOL enabled = ![_disabledMenu state] && [preferences nativeDrag];
+    [_snapKeyMenu setEnabled:enabled];
+    for (NSMenuItem *item in [[_snapKeyMenu submenu] itemArray]) {
+        NSString *key = [[item title] uppercaseString];
+        [item setState:[key isEqualToString:snapKey]];
+        [item setEnabled:enabled && ![triggerKeys containsObject:key]];
+    }
+}
+
+- (IBAction)toggleNativeDrag:(id)sender {
+    NSMenuItem *menu = (NSMenuItem*)sender;
+    BOOL newState = ![menu state];
+    [menu setState:newState];
+    [preferences setNativeDrag:newState];
+    [self updateSnapKeyMenu];
+}
+
+- (IBAction)selectSnapKey:(id)sender {
+    [preferences setSnapKey:[(NSMenuItem*)sender title]];
+    [self updateSnapKeyMenu];
 }
 
 - (IBAction)resetToDefaults:(id)sender {
@@ -517,6 +802,12 @@ CGEventRef myCGEventCallback(CGEventTapProxy __unused proxy, CGEventType type, C
 -(BOOL)resizeOnly {
     return [preferences resizeOnly];
 }
+-(BOOL)nativeDrag {
+    return [preferences nativeDrag];
+}
+-(int)snapKeyFlags {
+    return [preferences snapKeyFlags];
+}
 
 - (void)setMenusEnabled:(BOOL)enabled {
     [_altMenu setEnabled:enabled];
@@ -526,6 +817,8 @@ CGEventRef myCGEventCallback(CGEventTapProxy __unused proxy, CGEventType type, C
     [_fnMenu setEnabled:enabled];
     [_bringWindowFrontMenu setEnabled:enabled];
     [_middleClickResizeMenu setEnabled:enabled];
+    [_nativeDragMenu setEnabled:enabled];
+    [self updateSnapKeyMenu];
 }
 
 - (void)reconstructDisabledAppsSubmenu {

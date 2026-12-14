@@ -19,6 +19,10 @@ Adds easy `modifier key + mouse drag` move and resize to OSX
 - If you are dragging or resizing a window in the background and want it to rise to the top, select the `Bring Window to Front` menu item.
 - To restore application settings, select the `Reset to Defaults` menu item.
 - To disable for a particular app, select `Disable for ...` from the menu after using **Easy Move+Resize** on that app.
+- To use macOS window tiling (macOS 15+) while moving, select `Native Drag (macOS Tiling)`. Moves then become real window drags, so dragging to a screen edge, or holding `Alt` while dragging, shows and applies the macOS tile preview.
+    - To tile with a different key than `Alt`, pick it under `Snap Key` (keys that are part of the move/resize modifiers can't be picked). Easy Move+Resize reports that key to macOS as `Alt` while it moves a window.
+    - The move is started by pressing the window's title bar for you. If no free spot is found there (e.g. tabs or toolbar controls fill it), that window is moved the classic way, without tiling.
+    - Tiling with `Alt` needs `System Settings › Desktop & Dock › Hold ⌥ key while dragging windows to tile` to be on.
 
 ## Installation
 

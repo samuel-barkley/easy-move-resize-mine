@@ -11,6 +11,8 @@
 #define SHOULD_BRING_WINDOW_TO_FRONT @"BringToFront"
 #define SHOULD_MIDDLE_CLICK_RESIZE @"MiddleClickResize"
 #define RESIZE_ONLY @"ResizeOnly"
+#define NATIVE_DRAG @"NativeDrag"
+#define SNAP_KEY @"SnapKey"
 #define MODIFIER_FLAGS_DEFAULTS_KEY @"ModifierFlags"
 #define DISABLED_APPS_DEFAULTS_KEY @"DisabledApps"
 #define CTRL_KEY @"CTRL"
@@ -27,6 +29,13 @@
 @property (nonatomic) BOOL shouldBringWindowToFront;
 @property (nonatomic) BOOL shouldMiddleClickResize;
 @property (nonatomic) BOOL resizeOnly;
+// Move windows with a real window-server drag (enables macOS tiling) instead of Accessibility position updates
+@property (nonatomic) BOOL nativeDrag;
+// Key (ALT_KEY, SHIFT_KEY, CTRL_KEY or FN_KEY) that acts as macOS's ⌥ tiling key during a native drag
+@property (nonatomic, copy) NSString *snapKey;
+
+// Get the event flag for the configured snap key
+- (int) snapKeyFlags;
 
 // Initialize an EMRPreferences, persisting settings to the given userDefaults
 - (id)initWithUserDefaults:(NSUserDefaults *)defaults;

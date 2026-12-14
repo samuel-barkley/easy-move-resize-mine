@@ -99,6 +99,8 @@
     [userDefaults setBool:NO forKey:SHOULD_BRING_WINDOW_TO_FRONT];
     [userDefaults setBool:NO forKey:SHOULD_MIDDLE_CLICK_RESIZE];
     [userDefaults setBool:NO forKey:RESIZE_ONLY];
+    [userDefaults setBool:NO forKey:NATIVE_DRAG];
+    [userDefaults setObject:ALT_KEY forKey:SNAP_KEY];
     [userDefaults setObject:[NSDictionary dictionary] forKey:DISABLED_APPS_DEFAULTS_KEY];
 }
 
@@ -160,6 +162,29 @@
 }
 -(void)setResizeOnly:(BOOL)resizeOnly {
     [userDefaults setBool:resizeOnly forKey:RESIZE_ONLY];
+}
+
+-(BOOL)nativeDrag {
+    return [userDefaults boolForKey:NATIVE_DRAG];
+}
+-(void)setNativeDrag:(BOOL)nativeDrag {
+    [userDefaults setBool:nativeDrag forKey:NATIVE_DRAG];
+}
+
+-(NSString*)snapKey {
+    NSString *snapKey = [[userDefaults stringForKey:SNAP_KEY] uppercaseString];
+    NSArray *validKeys = @[ALT_KEY, SHIFT_KEY, CTRL_KEY, FN_KEY];
+    if (snapKey == nil || ![validKeys containsObject:snapKey]) {
+        return ALT_KEY;
+    }
+    return snapKey;
+}
+-(void)setSnapKey:(NSString *)snapKey {
+    [userDefaults setObject:[snapKey uppercaseString] forKey:SNAP_KEY];
+}
+
+-(int)snapKeyFlags {
+    return [self flagsFromFlagString:[self snapKey]];
 }
 
 @end
