@@ -121,4 +121,62 @@
     XCTAssertFalse(EMRActionIsInteractive(CFSTR("AXScrollToVisible")));
 }
 
+// A 2000x1000 display at the origin with a 30pt menu bar and nothing around it
+static const CGRect kDisplay = {{0, 0}, {2000, 1000}};
+static const unsigned kAllEdges = EMREdgeLeft | EMREdgeRight | EMREdgeTop | EMREdgeBottom;
+
+static EMRSnapZone zoneAt(CGFloat x, CGFloat y, unsigned edges, bool key) {
+    return EMRSnapZoneForPointer(CGPointMake(x, y), kDisplay, 30, edges, key);
+}
+
+- (void)testSnapZonePushedAgainstEdges {
+    XCTAssertEqual(zoneAt(0, 500, kAllEdges, false), EMRSnapZoneLeftHalf);
+    XCTAssertEqual(zoneAt(1999, 500, kAllEdges, false), EMRSnapZoneRightHalf);
+    XCTAssertEqual(zoneAt(1000, 0, kAllEdges, false), EMRSnapZoneFill);
+    XCTAssertEqual(zoneAt(1000, 999, kAllEdges, false), EMRSnapZoneNone, "no zone along the middle of the bottom edge");
+    XCTAssertEqual(zoneAt(0, 20, kAllEdges, false), EMRSnapZoneTopLeft);
+    XCTAssertEqual(zoneAt(20, 0, kAllEdges, false), EMRSnapZoneTopLeft);
+    XCTAssertEqual(zoneAt(1999, 990, kAllEdges, false), EMRSnapZoneBottomRight);
+    XCTAssertEqual(zoneAt(30, 999, kAllEdges, false), EMRSnapZoneBottomLeft);
+}
+
+- (void)testSnapZoneNeedsTheEdgeWithoutTheSnapKey {
+    XCTAssertEqual(zoneAt(10, 500, kAllEdges, false), EMRSnapZoneNone);
+    XCTAssertEqual(zoneAt(300, 500, kAllEdges, false), EMRSnapZoneNone);
+    XCTAssertEqual(zoneAt(1000, 15, kAllEdges, false), EMRSnapZoneNone, "inside the menu bar but not at the top");
+}
+
+- (void)testSnapZoneIgnoresEdgesSharedWithAnotherDisplay {
+    unsigned noLeft = kAllEdges & ~EMREdgeLeft;
+    XCTAssertEqual(zoneAt(0, 500, noLeft, false), EMRSnapZoneNone, "the pointer passes on to the display on the left");
+    XCTAssertEqual(zoneAt(1999, 500, noLeft, false), EMRSnapZoneRightHalf);
+}
+
+- (void)testSnapZoneWithSnapKeyHeld {
+    XCTAssertEqual(zoneAt(300, 500, kAllEdges, true), EMRSnapZoneLeftHalf);
+    XCTAssertEqual(zoneAt(1700, 500, kAllEdges, true), EMRSnapZoneRightHalf);
+    XCTAssertEqual(zoneAt(1000, 500, kAllEdges, true), EMRSnapZoneNone, "middle third");
+    XCTAssertEqual(zoneAt(1000, 15, kAllEdges, true), EMRSnapZoneFill, "the menu bar area");
+    XCTAssertEqual(zoneAt(100, 80, kAllEdges, true), EMRSnapZoneTopLeft);
+    XCTAssertEqual(zoneAt(1900, 950, kAllEdges, true), EMRSnapZoneBottomRight);
+    XCTAssertEqual(zoneAt(5000, 500, kAllEdges, true), EMRSnapZoneNone, "pointer on another display");
+}
+
+- (void)testSnapZoneFrames {
+    CGRect visible = CGRectMake(0, 30, 2001, 901);
+    XCTAssertTrue(CGRectEqualToRect(EMRSnapZoneFrame(EMRSnapZoneLeftHalf, visible), CGRectMake(0, 30, 1000, 901)));
+    XCTAssertTrue(CGRectEqualToRect(EMRSnapZoneFrame(EMRSnapZoneRightHalf, visible), CGRectMake(1000, 30, 1001, 901)));
+    XCTAssertTrue(CGRectEqualToRect(EMRSnapZoneFrame(EMRSnapZoneTopRight, visible), CGRectMake(1000, 30, 1001, 450)));
+    XCTAssertTrue(CGRectEqualToRect(EMRSnapZoneFrame(EMRSnapZoneBottomLeft, visible), CGRectMake(0, 480, 1000, 451)));
+    XCTAssertTrue(CGRectEqualToRect(EMRSnapZoneFrame(EMRSnapZoneFill, visible), visible));
+    XCTAssertTrue(CGRectIsNull(EMRSnapZoneFrame(EMRSnapZoneNone, visible)));
+}
+
+- (void)testFlipRectIsItsOwnInverse {
+    CGRect cocoa = CGRectMake(100, 50, 400, 300);  // bottom-left origin, primary screen 1000 high
+    CGRect global = EMRFlipRect(cocoa, 1000);
+    XCTAssertTrue(CGRectEqualToRect(global, CGRectMake(100, 650, 400, 300)));
+    XCTAssertTrue(CGRectEqualToRect(EMRFlipRect(global, 1000), cocoa));
+}
+
 @end

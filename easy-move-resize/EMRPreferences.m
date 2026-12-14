@@ -100,6 +100,7 @@
     [userDefaults setBool:NO forKey:SHOULD_MIDDLE_CLICK_RESIZE];
     [userDefaults setBool:NO forKey:RESIZE_ONLY];
     [userDefaults setBool:NO forKey:NATIVE_DRAG];
+    [userDefaults setBool:NO forKey:SNAP_ZONES];
     [userDefaults setObject:ALT_KEY forKey:SNAP_KEY];
     [userDefaults setObject:[NSDictionary dictionary] forKey:DISABLED_APPS_DEFAULTS_KEY];
 }
@@ -169,6 +170,13 @@
 }
 -(void)setNativeDrag:(BOOL)nativeDrag {
     [userDefaults setBool:nativeDrag forKey:NATIVE_DRAG];
+}
+
+-(BOOL)snapZones {
+    return [userDefaults boolForKey:SNAP_ZONES];
+}
+-(void)setSnapZones:(BOOL)snapZones {
+    [userDefaults setBool:snapZones forKey:SNAP_ZONES];
 }
 
 -(NSString*)snapKey {

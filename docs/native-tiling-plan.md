@@ -5,6 +5,16 @@
 > still has to be run by hand on real hardware. Implementation: `easy-move-resize/EMRAppDelegate.m`
 > (`myCGEventCallback`, `findTitleBarGrabPoint`), `easy-move-resize/EMRDragLogic.h`, and the tests in
 > `easy-move-resizeTests/EMRDragLogicTest.m`. Diagnostics are logged to Console with the prefix `EMR native drag:`.
+>
+> **Update:** A1 works, but testing showed a flaw that rules it out as the main path. macOS picks the tile
+> from the *event location*, which A1 moves to the title-bar grab point. That point can be hundreds of
+> px from the real pointer (logged offsets such as `(-821, -536)`), and the window follows it, so the
+> offset can't be removed. Option **B** is therefore implemented as `Snap to Screen Zones`:
+> - zones are picked from the real pointer (`EMRSnapZoneForPointer` in `EMRDragLogic.h`);
+> - the preview is our own overlay (`EMRSnapOverlay`);
+> - on release the frame is set through Accessibility.
+>
+> Native Drag stays available as an alternative, and the two are mutually exclusive.
 
 ## Goal
 

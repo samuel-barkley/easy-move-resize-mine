@@ -15,6 +15,7 @@
 - (IBAction)toggleDisabled:(id)sender;
 - (IBAction)toggleBringWindowToFront:(id)sender;
 - (IBAction)toggleNativeDrag:(id)sender;
+- (IBAction)toggleSnapZones:(id)sender;
 - (IBAction)selectSnapKey:(id)sender;
 - (IBAction)disableLastApp:(id)sender;
 - (IBAction)enableDisabledApp:(id)sender;
@@ -29,6 +30,7 @@
 @property (weak) IBOutlet NSMenuItem *middleClickResizeMenu;
 @property (weak) IBOutlet NSMenuItem *resizeOnlyMenu;
 @property (weak) IBOutlet NSMenuItem *nativeDragMenu;
+@property (weak) IBOutlet NSMenuItem *snapZonesMenu;
 @property (weak) IBOutlet NSMenuItem *snapKeyMenu;
 @property (weak) IBOutlet NSMenuItem *disabledAppsMenu;
 @property (weak) IBOutlet NSMenuItem *lastAppMenu;

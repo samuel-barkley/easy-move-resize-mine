@@ -2,6 +2,7 @@
 #import "EMRDragLogic.h"
 #import "EMRMoveResize.h"
 #import "EMRPreferences.h"
+#import "EMRSnapOverlay.h"
 #import <os/log.h>
 
 /* Return the minimum refresh interval (1/refresh rate) across all screens. If the user
@@ -18,6 +19,7 @@ float getMinRefreshInterval(void) {
 
 @implementation EMRAppDelegate {
     EMRPreferences *preferences;
+    EMRSnapOverlay *snapOverlay;
 }
 
 - (id) init  {
@@ -178,6 +180,70 @@ static void endSession(EMRMoveResize *moveResize, CGEventFlags currentFlags) {
     [moveResize setTracking:0];
     [moveResize setDragMode:EMRDragModeNone];
     [moveResize setWindow:nil];
+    [moveResize setSnapZone:EMRSnapZoneNone];
+    [moveResize setSnapFrame:CGRectNull];
+}
+
+// The snap zone the pointer selects on the display it is on, and the window frame for that zone.
+static EMRSnapZone snapZoneAtPointer(CGPoint pointer, bool snapKeyHeld, CGRect *frame) {
+    *frame = CGRectNull;
+    CGDirectDisplayID display;
+    uint32_t displayCount = 0;
+    if (CGGetDisplaysWithPoint(pointer, 1, &display, &displayCount) != kCGErrorSuccess || displayCount == 0) {
+        return EMRSnapZoneNone;
+    }
+    NSScreen *screen = nil;
+    for (NSScreen *candidate in [NSScreen screens]) {
+        if ([[[candidate deviceDescription] objectForKey:@"NSScreenNumber"] unsignedIntValue] == display) {
+            screen = candidate;
+            break;
+        }
+    }
+    if (screen == nil) {
+        return EMRSnapZoneNone;
+    }
+    CGRect bounds = CGDisplayBounds(display);
+    CGFloat primaryHeight = NSHeight([[[NSScreen screens] firstObject] frame]);
+    CGRect visible = EMRFlipRect(NSRectToCGRect([screen visibleFrame]), primaryHeight);
+    CGFloat menuBarHeight = MAX(0, CGRectGetMinY(visible) - CGRectGetMinY(bounds));
+
+    // Edges with another display beyond them don't stop the pointer, so they can't be pushed against
+    unsigned outerEdges = 0;
+    if (!pointIsOnDisplay(CGPointMake(CGRectGetMinX(bounds) - 1, pointer.y))) outerEdges |= EMREdgeLeft;
+    if (!pointIsOnDisplay(CGPointMake(CGRectGetMaxX(bounds), pointer.y))) outerEdges |= EMREdgeRight;
+    if (!pointIsOnDisplay(CGPointMake(pointer.x, CGRectGetMinY(bounds) - 1))) outerEdges |= EMREdgeTop;
+    if (!pointIsOnDisplay(CGPointMake(pointer.x, CGRectGetMaxY(bounds)))) outerEdges |= EMREdgeBottom;
+
+    EMRSnapZone zone = EMRSnapZoneForPointer(pointer, bounds, menuBarHeight, outerEdges, snapKeyHeld);
+    *frame = EMRSnapZoneFrame(zone, visible);
+    return zone;
+}
+
+static void setWindowFrame(AXUIElementRef window, CGRect frame) {
+    AXValueRef position = AXValueCreate(kAXValueCGPointType, &frame.origin);
+    AXValueRef size = AXValueCreate(kAXValueCGSizeType, &frame.size);
+    // Size before and after moving: apps constrain the size to the display the window is on, which may change
+    AXUIElementSetAttributeValue(window, (__bridge CFStringRef)NSAccessibilitySizeAttribute, size);
+    AXUIElementSetAttributeValue(window, (__bridge CFStringRef)NSAccessibilityPositionAttribute, position);
+    AXUIElementSetAttributeValue(window, (__bridge CFStringRef)NSAccessibilitySizeAttribute, size);
+    CFRelease(position);
+    CFRelease(size);
+}
+
+// Follow the pointer with the snap preview: show the zone it selects, or hide the preview when there is none.
+static void updateSnapZone(EMRAppDelegate *delegate, EMRMoveResize *moveResize, CGPoint pointer, bool snapKeyHeld) {
+    CGRect frame;
+    EMRSnapZone zone = snapZoneAtPointer(pointer, snapKeyHeld, &frame);
+    if (zone == (EMRSnapZone) [moveResize snapZone] && CGRectEqualToRect(frame, [moveResize snapFrame])) {
+        return;
+    }
+    [moveResize setSnapZone:zone];
+    [moveResize setSnapFrame:frame];
+    if (zone == EMRSnapZoneNone) {
+        [[delegate snapOverlay] hide];
+    } else {
+        [[delegate snapOverlay] showFrame:frame];
+    }
 }
 
 // Advance the tracked pointer by the event's movement, without letting it leave the displays, and return how far
@@ -245,11 +311,17 @@ CGEventRef myCGEventCallback(CGEventTapProxy __unused proxy, CGEventType type, C
     }
 
     CGEventFlags flags = CGEventGetFlags(event);
-    // The snap key stands in for macOS's ⌥ tiling key during native drags; it can't also be part of the trigger combo
-    CGEventFlags snapMask = [ourDelegate nativeDrag] ? ([ourDelegate snapKeyFlags] & ~keyModifierFlags) : 0;
+    bool snapZones = [ourDelegate snapZones];
+    // The snap key selects zones without reaching the screen edges (snap zones), or stands in for macOS's ⌥ tiling
+    // key (native drags); it can't also be part of the trigger combo
+    CGEventFlags snapMask = ([ourDelegate nativeDrag] || snapZones) ? ([ourDelegate snapKeyFlags] & ~keyModifierFlags) : 0;
     enum EMRDragMode dragMode = [moveResize dragMode];
 
     if (type == kCGEventFlagsChanged) {
+        if (dragMode == EMRDragModeAXMove && snapZones) {
+            // the snap key may go down or up without the mouse moving
+            updateSnapZone(ourDelegate, moveResize, CGEventGetLocation(event), (flags & snapMask) != 0);
+        }
         if (dragMode == EMRDragModeNativeMove && snapMask != 0) {
             if (snapMask != kCGEventFlagMaskAlternate
                     && EMRKeycodeIsModifier(CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode), snapMask)) {
@@ -271,6 +343,7 @@ CGEventRef myCGEventCallback(CGEventTapProxy __unused proxy, CGEventType type, C
             return event;
         }
         // A new press of the session's button means we missed its release (e.g. while the tap was disabled)
+        [[ourDelegate snapOverlay] hide];
         endSession(moveResize, flags);
         sessionOpen = false;
         dragMode = EMRDragModeNone;
@@ -356,7 +429,7 @@ CGEventRef myCGEventCallback(CGEventTapProxy __unused proxy, CGEventType type, C
         [moveResize setVirtualCursor:mouseLocation];
         if (type == resizeModifierDown) {
             [moveResize setDragMode:EMRDragModeResize];
-        } else if ([ourDelegate nativeDrag] && _clickedWindow != NULL
+        } else if ([ourDelegate nativeDrag] && !snapZones && _clickedWindow != NULL
                    && findTitleBarGrabPoint(_clickedWindow, mouseLocation, &grabPoint, &grabOnTitleText)) {
             // Turn the press into a press on the window's title bar and let it through: the window server then
             // performs a real window drag, which is what macOS tiling (and other window managers) react to.
@@ -415,6 +488,9 @@ CGEventRef myCGEventCallback(CGEventTapProxy __unused proxy, CGEventType type, C
             AXUIElementSetAttributeValue(_clickedWindow, (__bridge CFStringRef) NSAccessibilityPositionAttribute, (CFTypeRef *) _position);
             if (_position != NULL) CFRelease(_position);
             [moveResize setTracking:CACurrentMediaTime()];
+        }
+        if (snapZones) {
+            updateSnapZone(ourDelegate, moveResize, CGEventGetLocation(event), (flags & snapMask) != 0);
         }
         handled = YES;
     }
@@ -525,8 +601,25 @@ CGEventRef myCGEventCallback(CGEventTapProxy __unused proxy, CGEventType type, C
         handled = YES;
     }
 
-    if ((type == kCGEventLeftMouseUp && [moveResize dragMode] == EMRDragModeAXMove)
-        || (type == resizeModifierUp && [moveResize dragMode] == EMRDragModeResize)) {
+    if (type == kCGEventLeftMouseUp && [moveResize dragMode] == EMRDragModeAXMove) {
+        AXUIElementRef window = [moveResize window];
+        if (window != NULL) {
+            if ([moveResize snapZone] != EMRSnapZoneNone) {
+                setWindowFrame(window, [moveResize snapFrame]);
+            } else {
+                // moves are applied at most once per refresh interval, so the last one may not have been applied yet
+                NSPoint position = [moveResize wndPosition];
+                AXValueRef value = AXValueCreate(kAXValueCGPointType, &position);
+                AXUIElementSetAttributeValue(window, (__bridge CFStringRef)NSAccessibilityPositionAttribute, value);
+                CFRelease(value);
+            }
+        }
+        [[ourDelegate snapOverlay] hide];
+        endSession(moveResize, flags);
+        handled = YES;
+    }
+
+    if (type == resizeModifierUp && [moveResize dragMode] == EMRDragModeResize) {
         endSession(moveResize, flags);
         handled = YES;
     }
@@ -666,6 +759,7 @@ CGEventRef myCGEventCallback(CGEventTapProxy __unused proxy, CGEventType type, C
         [_resizeOnlyMenu setState:1];
     }
     [_nativeDragMenu setState:[preferences nativeDrag]];
+    [_snapZonesMenu setState:[preferences snapZones]];
     [self updateSnapKeyMenu];
     
     NSSet* flags = [preferences getFlagStringSet];
@@ -699,7 +793,7 @@ CGEventRef myCGEventCallback(CGEventTapProxy __unused proxy, CGEventType type, C
 - (void)updateSnapKeyMenu {
     NSString *snapKey = [preferences snapKey];
     NSSet *triggerKeys = [preferences getFlagStringSet];
-    BOOL enabled = ![_disabledMenu state] && [preferences nativeDrag];
+    BOOL enabled = ![_disabledMenu state] && ([preferences nativeDrag] || [preferences snapZones]);
     [_snapKeyMenu setEnabled:enabled];
     for (NSMenuItem *item in [[_snapKeyMenu submenu] itemArray]) {
         NSString *key = [[item title] uppercaseString];
@@ -713,7 +807,31 @@ CGEventRef myCGEventCallback(CGEventTapProxy __unused proxy, CGEventType type, C
     BOOL newState = ![menu state];
     [menu setState:newState];
     [preferences setNativeDrag:newState];
+    if (newState) {
+        // macOS tiling and our snap zones would both act on the same drop
+        [preferences setSnapZones:NO];
+        [_snapZonesMenu setState:NO];
+    }
     [self updateSnapKeyMenu];
+}
+
+- (IBAction)toggleSnapZones:(id)sender {
+    NSMenuItem *menu = (NSMenuItem*)sender;
+    BOOL newState = ![menu state];
+    [menu setState:newState];
+    [preferences setSnapZones:newState];
+    if (newState) {
+        [preferences setNativeDrag:NO];
+        [_nativeDragMenu setState:NO];
+    }
+    [self updateSnapKeyMenu];
+}
+
+- (EMRSnapOverlay*)snapOverlay {
+    if (snapOverlay == nil) {
+        snapOverlay = [[EMRSnapOverlay alloc] init];
+    }
+    return snapOverlay;
 }
 
 - (IBAction)selectSnapKey:(id)sender {
@@ -805,6 +923,9 @@ CGEventRef myCGEventCallback(CGEventTapProxy __unused proxy, CGEventType type, C
 -(BOOL)nativeDrag {
     return [preferences nativeDrag];
 }
+-(BOOL)snapZones {
+    return [preferences snapZones];
+}
 -(int)snapKeyFlags {
     return [preferences snapKeyFlags];
 }
@@ -818,6 +939,7 @@ CGEventRef myCGEventCallback(CGEventTapProxy __unused proxy, CGEventType type, C
     [_bringWindowFrontMenu setEnabled:enabled];
     [_middleClickResizeMenu setEnabled:enabled];
     [_nativeDragMenu setEnabled:enabled];
+    [_snapZonesMenu setEnabled:enabled];
     [self updateSnapKeyMenu];
 }
 

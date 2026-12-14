@@ -167,4 +167,121 @@ static inline bool EMRActionIsInteractive(CFStringRef action) {
     return !EMRStringIsOneOf(action, passive, sizeof(passive) / sizeof(*passive));
 }
 
+// MARK: Snap zones (our own, pointer-based snapping)
+
+typedef enum {
+    EMRSnapZoneNone = 0,
+    EMRSnapZoneLeftHalf,
+    EMRSnapZoneRightHalf,
+    EMRSnapZoneTopLeft,
+    EMRSnapZoneTopRight,
+    EMRSnapZoneBottomLeft,
+    EMRSnapZoneBottomRight,
+    EMRSnapZoneFill,
+} EMRSnapZone;
+
+// Edges of a display with no other display beyond them, i.e. edges the pointer gets pinned against.
+enum {
+    EMREdgeLeft = 1 << 0,
+    EMREdgeRight = 1 << 1,
+    EMREdgeTop = 1 << 2,
+    EMREdgeBottom = 1 << 3,
+};
+
+// How close (px) the pointer has to be to an outer edge to count as pushed against it
+#define EMR_SNAP_EDGE_THRESHOLD 5.0
+// Size of the corner regions, as a fraction of the display (with a minimum in px)
+#define EMR_SNAP_CORNER_FRACTION 0.12
+#define EMR_SNAP_CORNER_MIN 60.0
+
+// Which zone the pointer `p` selects on the display with bounds `display` (global, top-left origin):
+// - pushed against an outer edge: left/right edge → half (quarter near its ends), top edge → fill
+//   (quarter near its ends), bottom edge → quarter near its ends;
+// - additionally, with the snap key held: the corner regions → quarters, the menu bar area → fill, and the
+//   left/right thirds of the display → halves, without having to reach the edges.
+static inline EMRSnapZone EMRSnapZoneForPointer(CGPoint p, CGRect display, CGFloat menuBarHeight,
+                                                unsigned outerEdges, bool snapKeyHeld) {
+    if (!CGRectContainsPoint(display, p)) {
+        return EMRSnapZoneNone;
+    }
+    CGFloat toLeft = p.x - CGRectGetMinX(display);
+    CGFloat toRight = CGRectGetMaxX(display) - p.x;
+    CGFloat toTop = p.y - CGRectGetMinY(display);
+    CGFloat toBottom = CGRectGetMaxY(display) - p.y;
+    CGFloat cornerX = CGRectGetWidth(display) * EMR_SNAP_CORNER_FRACTION;
+    CGFloat cornerY = CGRectGetHeight(display) * EMR_SNAP_CORNER_FRACTION;
+    if (cornerX < EMR_SNAP_CORNER_MIN) cornerX = EMR_SNAP_CORNER_MIN;
+    if (cornerY < EMR_SNAP_CORNER_MIN) cornerY = EMR_SNAP_CORNER_MIN;
+
+    // the max edges are exclusive: a pointer pinned to the right/bottom edge sits 1px inside them
+    bool atLeft = (outerEdges & EMREdgeLeft) && toLeft <= EMR_SNAP_EDGE_THRESHOLD;
+    bool atRight = (outerEdges & EMREdgeRight) && toRight <= EMR_SNAP_EDGE_THRESHOLD + 1;
+    bool atTop = (outerEdges & EMREdgeTop) && toTop <= EMR_SNAP_EDGE_THRESHOLD;
+    bool atBottom = (outerEdges & EMREdgeBottom) && toBottom <= EMR_SNAP_EDGE_THRESHOLD + 1;
+    bool nearLeft = toLeft <= cornerX;
+    bool nearRight = toRight <= cornerX;
+    bool nearTop = toTop <= cornerY;
+    bool nearBottom = toBottom <= cornerY;
+
+    if (atLeft || atRight) {
+        if (nearTop) return atLeft ? EMRSnapZoneTopLeft : EMRSnapZoneTopRight;
+        if (nearBottom) return atLeft ? EMRSnapZoneBottomLeft : EMRSnapZoneBottomRight;
+        return atLeft ? EMRSnapZoneLeftHalf : EMRSnapZoneRightHalf;
+    }
+    if (atTop) {
+        if (nearLeft) return EMRSnapZoneTopLeft;
+        if (nearRight) return EMRSnapZoneTopRight;
+        return EMRSnapZoneFill;
+    }
+    if (atBottom) {
+        if (nearLeft) return EMRSnapZoneBottomLeft;
+        if (nearRight) return EMRSnapZoneBottomRight;
+        return EMRSnapZoneNone;
+    }
+
+    if (!snapKeyHeld) {
+        return EMRSnapZoneNone;
+    }
+    if (nearTop && nearLeft) return EMRSnapZoneTopLeft;
+    if (nearTop && nearRight) return EMRSnapZoneTopRight;
+    if (nearBottom && nearLeft) return EMRSnapZoneBottomLeft;
+    if (nearBottom && nearRight) return EMRSnapZoneBottomRight;
+    if (toTop <= (menuBarHeight > EMR_SNAP_EDGE_THRESHOLD ? menuBarHeight : EMR_SNAP_EDGE_THRESHOLD)) {
+        return EMRSnapZoneFill;
+    }
+    if (toLeft < CGRectGetWidth(display) / 3) return EMRSnapZoneLeftHalf;
+    if (toRight < CGRectGetWidth(display) / 3) return EMRSnapZoneRightHalf;
+    return EMRSnapZoneNone;
+}
+
+// The window frame for `zone` within `visible` (the display's usable area: no menu bar or Dock, top-left origin).
+// Halves split on whole pixels so neighbouring zones meet without a gap. CGRectNull for EMRSnapZoneNone.
+static inline CGRect EMRSnapZoneFrame(EMRSnapZone zone, CGRect visible) {
+    CGFloat x = CGRectGetMinX(visible);
+    CGFloat y = CGRectGetMinY(visible);
+    CGFloat w = CGRectGetWidth(visible);
+    CGFloat h = CGRectGetHeight(visible);
+    CGFloat leftW = (CGFloat) (long) (w / 2);
+    CGFloat topH = (CGFloat) (long) (h / 2);
+    switch (zone) {
+        case EMRSnapZoneLeftHalf: return CGRectMake(x, y, leftW, h);
+        case EMRSnapZoneRightHalf: return CGRectMake(x + leftW, y, w - leftW, h);
+        case EMRSnapZoneTopLeft: return CGRectMake(x, y, leftW, topH);
+        case EMRSnapZoneTopRight: return CGRectMake(x + leftW, y, w - leftW, topH);
+        case EMRSnapZoneBottomLeft: return CGRectMake(x, y + topH, leftW, h - topH);
+        case EMRSnapZoneBottomRight: return CGRectMake(x + leftW, y + topH, w - leftW, h - topH);
+        case EMRSnapZoneFill: return visible;
+        case EMRSnapZoneNone:
+        default:
+            return CGRectNull;
+    }
+}
+
+// Convert a rect between AppKit screen coordinates (bottom-left origin) and global display coordinates
+// (top-left origin, as used by CGEvent/Accessibility); `primaryHeight` is the height of the primary screen.
+// The conversion is its own inverse.
+static inline CGRect EMRFlipRect(CGRect rect, CGFloat primaryHeight) {
+    return CGRectMake(rect.origin.x, primaryHeight - CGRectGetMaxY(rect), rect.size.width, rect.size.height);
+}
+
 #endif /* EMRDragLogic_h */

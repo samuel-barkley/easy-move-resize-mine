@@ -12,6 +12,7 @@
 #define SHOULD_MIDDLE_CLICK_RESIZE @"MiddleClickResize"
 #define RESIZE_ONLY @"ResizeOnly"
 #define NATIVE_DRAG @"NativeDrag"
+#define SNAP_ZONES @"SnapZones"
 #define SNAP_KEY @"SnapKey"
 #define MODIFIER_FLAGS_DEFAULTS_KEY @"ModifierFlags"
 #define DISABLED_APPS_DEFAULTS_KEY @"DisabledApps"
@@ -31,7 +32,10 @@
 @property (nonatomic) BOOL resizeOnly;
 // Move windows with a real window-server drag (enables macOS tiling) instead of Accessibility position updates
 @property (nonatomic) BOOL nativeDrag;
-// Key (ALT_KEY, SHIFT_KEY, CTRL_KEY or FN_KEY) that acts as macOS's ⌥ tiling key during a native drag
+// Snap moved windows to screen zones picked by the pointer, with our own preview (instead of macOS tiling)
+@property (nonatomic) BOOL snapZones;
+// Key (ALT_KEY, SHIFT_KEY, CTRL_KEY or FN_KEY) that enables snapping without reaching the screen edges:
+// with snap zones it selects our zones, with a native drag it acts as macOS's ⌥ tiling key
 @property (nonatomic, copy) NSString *snapKey;
 
 // Get the event flag for the configured snap key

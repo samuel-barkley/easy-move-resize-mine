@@ -709,6 +709,12 @@
                     </connections>
                 </menuItem>
                 <menuItem isSeparatorItem="YES" id="nTv-Sp-0a1"/>
+                <menuItem title="Snap to Screen Zones" id="sZn-Dr-0c1">
+                    <modifierMask key="keyEquivalentModifierMask"/>
+                    <connections>
+                        <action selector="toggleSnapZones:" target="494" id="sZn-Ac-0c2"/>
+                    </connections>
+                </menuItem>
                 <menuItem title="Native Drag (macOS Tiling)" id="nTv-Dr-0a2">
                     <modifierMask key="keyEquivalentModifierMask"/>
                     <connections>
@@ -789,6 +795,7 @@
                 <outlet property="resizeOnlyMenu" destination="ErU-VJ-PWr" id="eXx-DE-rHT"/>
                 <outlet property="shiftMenu" destination="SZL-bI-dng" id="YZk-pM-c3k"/>
                 <outlet property="snapKeyMenu" destination="nTv-Sk-0a4" id="nTv-Ou-0b6"/>
+                <outlet property="snapZonesMenu" destination="sZn-Dr-0c1" id="sZn-Ou-0c3"/>
                 <outlet property="statusMenu" destination="obP-gH-pam" id="YfI-Jt-Lpf"/>
             </connections>
         </customObject>

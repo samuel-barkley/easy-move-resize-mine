@@ -51,5 +51,8 @@ enum EMRDragMode {
 @property CGPoint virtualCursor;
 // Native move: a snap-key press was reported to the system as ⌥ and has not been released yet
 @property BOOL snapRemapDown;
+// Snap zones: the zone the pointer currently selects, and the window frame it stands for
+@property int snapZone;
+@property CGRect snapFrame;
 
 @end
