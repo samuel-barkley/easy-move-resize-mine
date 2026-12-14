@@ -155,7 +155,10 @@ static EMRSnapZone zoneAt(CGFloat x, CGFloat y, unsigned edges, bool key) {
 - (void)testSnapZoneWithSnapKeyHeld {
     XCTAssertEqual(zoneAt(300, 500, kAllEdges, true), EMRSnapZoneLeftHalf);
     XCTAssertEqual(zoneAt(1700, 500, kAllEdges, true), EMRSnapZoneRightHalf);
-    XCTAssertEqual(zoneAt(1000, 500, kAllEdges, true), EMRSnapZoneNone, "middle third");
+    XCTAssertEqual(zoneAt(997, 500, kAllEdges, true), EMRSnapZoneLeftHalf, "just left of center");
+    XCTAssertEqual(zoneAt(1000, 500, kAllEdges, true), EMRSnapZoneRightHalf, "center and right of it");
+    XCTAssertEqual(zoneAt(1003, 500, kAllEdges, true), EMRSnapZoneRightHalf);
+    XCTAssertEqual(zoneAt(997, 15, kAllEdges, true), EMRSnapZoneFill, "the menu bar area wins over the halves");
     XCTAssertEqual(zoneAt(1000, 15, kAllEdges, true), EMRSnapZoneFill, "the menu bar area");
     XCTAssertEqual(zoneAt(100, 80, kAllEdges, true), EMRSnapZoneTopLeft);
     XCTAssertEqual(zoneAt(1900, 950, kAllEdges, true), EMRSnapZoneBottomRight);

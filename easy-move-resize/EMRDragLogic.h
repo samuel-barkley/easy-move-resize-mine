@@ -197,8 +197,8 @@ enum {
 // Which zone the pointer `p` selects on the display with bounds `display` (global, top-left origin):
 // - pushed against an outer edge: left/right edge → half (quarter near its ends), top edge → fill
 //   (quarter near its ends), bottom edge → quarter near its ends;
-// - additionally, with the snap key held: the corner regions → quarters, the menu bar area → fill, and the
-//   left/right thirds of the display → halves, without having to reach the edges.
+// - additionally, with the snap key held: the corner regions → quarters, the menu bar area → fill, and anywhere
+//   else the left/right half of the display → that half, without having to reach the edges.
 static inline EMRSnapZone EMRSnapZoneForPointer(CGPoint p, CGRect display, CGFloat menuBarHeight,
                                                 unsigned outerEdges, bool snapKeyHeld) {
     if (!CGRectContainsPoint(display, p)) {
@@ -249,9 +249,8 @@ static inline EMRSnapZone EMRSnapZoneForPointer(CGPoint p, CGRect display, CGFlo
     if (toTop <= (menuBarHeight > EMR_SNAP_EDGE_THRESHOLD ? menuBarHeight : EMR_SNAP_EDGE_THRESHOLD)) {
         return EMRSnapZoneFill;
     }
-    if (toLeft < CGRectGetWidth(display) / 3) return EMRSnapZoneLeftHalf;
-    if (toRight < CGRectGetWidth(display) / 3) return EMRSnapZoneRightHalf;
-    return EMRSnapZoneNone;
+    // everything else is a half, split at the center, so there is always a zone while the snap key is held
+    return toLeft < CGRectGetWidth(display) / 2 ? EMRSnapZoneLeftHalf : EMRSnapZoneRightHalf;
 }
 
 // The window frame for `zone` within `visible` (the display's usable area: no menu bar or Dock, top-left origin).

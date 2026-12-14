@@ -21,7 +21,7 @@ Adds easy `modifier key + mouse drag` move and resize to OSX
 - To disable for a particular app, select `Disable for ...` from the menu after using **Easy Move+Resize** on that app.
 - To snap windows into place while moving them, select `Snap to Screen Zones`. A preview shows where the window will go, and it snaps there when you let go. The zone is picked by where the pointer is:
     - Push the pointer against the left or right screen edge for half the screen, against the top edge to fill the screen, or into a corner for a quarter.
-    - Hold the `Snap Key` (`Alt` by default, set under `Snap Key`) to snap without reaching the edges: the left or right third of the screen gives a half, the corner areas give quarters, and the menu bar gives fill.
+    - Hold the `Snap Key` (`Alt` by default, set under `Snap Key`) to snap without reaching the edges: the corner areas give quarters, the menu bar gives fill, and anywhere else the half of the screen the pointer is on.
 - Alternatively, to use macOS window tiling (macOS 15+) while moving, select `Native Drag (macOS Tiling)`. Moves then become real window drags, so dragging to a screen edge, or holding `Alt` while dragging, shows and applies the macOS tile preview. macOS picks the tile from the window's title bar position rather than the pointer.
     - To tile with a different key than `Alt`, pick it under `Snap Key` (keys that are part of the move/resize modifiers can't be picked). Easy Move+Resize reports that key to macOS as `Alt` while it moves a window.
     - The move is started by pressing the window's title bar for you. If no free spot is found there (e.g. tabs or toolbar controls fill it), that window is moved the classic way, without tiling.
